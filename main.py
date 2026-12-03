@@ -14,16 +14,16 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "vendor"))
 import makefun_bars  # noqa: E402
 
-FAST_SPAN = 6
-SLOW_SPAN = 18
-MOMENTUM_BARS = 40
-MIN_MOMENTUM = 0.0012
-POSITION_FRACTION = 0.30
+FAST_SPAN = 12
+SLOW_SPAN = 48
+MOMENTUM_BARS = 90
+MIN_MOMENTUM = 0.0020
+POSITION_FRACTION = 0.32
 MAX_HELD = 2
-TAKE_PROFIT = 0.025
-STOP_LOSS = 0.012
+TAKE_PROFIT = 0.040
+STOP_LOSS = 0.020
 DRAWDOWN_LIMIT = 0.045
-RECHECK_EVERY = 5
+RECHECK_EVERY = 30
 SLIPPAGE_BPS = 250
 
 closes = {}
@@ -103,7 +103,9 @@ def on_batch(state, batch):
             start = price
             entry_price[symbol] = price
         gain = price / start - 1.0
-        trend_down = ema_fast.get(symbol, price) < ema_slow.get(symbol, price)
+        mom_now = _momentum(symbol)
+        trend_down = (ema_fast.get(symbol, price) < ema_slow.get(symbol, price)
+                      and mom_now is not None and mom_now < 0)
         if gain >= TAKE_PROFIT or gain <= -STOP_LOSS or trend_down:
             orders.append({"side": "sell", "symbol": symbol, "qty": held.qty,
                            "max_slippage_bps": SLIPPAGE_BPS})
@@ -122,7 +124,9 @@ def on_batch(state, batch):
     ranked.sort(reverse=True)
     wanted = [symbol for _, symbol in ranked[:MAX_HELD]]
 
-    # Sell held names that fell out of the wanted set.
+    # Sell held names that fell out of the wanted set (checked on cadence).
+    if state.seq % RECHECK_EVERY != 0:
+        return orders
     for symbol, held in list(state.positions.items()):
         if symbol not in wanted and symbol not in sold and held.qty > 0:
             orders.append({"side": "sell", "symbol": symbol, "qty": held.qty,
