@@ -126,7 +126,7 @@ def on_batch(state, batch):
         if score is None:
             continue
         mom = _momentum(symbol)
-        if ema_fast[symbol] > ema_slow[symbol] and mom is not None and mom > MIN_MOMENTUM:
+        if mom is not None and mom > MIN_MOMENTUM and ema_fast[symbol] >= ema_slow[symbol] * 0.999:
             ranked.append((score, symbol))
     ranked.sort(reverse=True)
     wanted = [symbol for _, symbol in ranked[:MAX_HELD]]
