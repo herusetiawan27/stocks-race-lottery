@@ -16,20 +16,23 @@ import makefun_bars  # noqa: E402
 
 FAST_SPAN = 12
 SLOW_SPAN = 48
-MOMENTUM_BARS = 90
-MIN_MOMENTUM = 0.0020
+MOMENTUM_BARS = 60
+MIN_MOMENTUM = 0.0050
 POSITION_FRACTION = 0.32
 MAX_HELD = 2
 TAKE_PROFIT = 0.040
 STOP_LOSS = 0.020
 DRAWDOWN_LIMIT = 0.045
-RECHECK_EVERY = 30
+RECHECK_EVERY = 5
+MIN_HOLD_BARS = 120
+MAX_HOLD_BARS = 360
 SLIPPAGE_BPS = 250
 
 closes = {}
 ema_fast = {}
 ema_slow = {}
 entry_price = {}
+entry_seq = {}
 peak_equity = [0]
 halted = [False]
 last_action_seq = [-1000]
@@ -102,15 +105,19 @@ def on_batch(state, batch):
         if start is None:
             start = price
             entry_price[symbol] = price
+            entry_seq.setdefault(symbol, state.seq)
         gain = price / start - 1.0
         mom_now = _momentum(symbol)
-        trend_down = (ema_fast.get(symbol, price) < ema_slow.get(symbol, price)
+        held_bars = state.seq - entry_seq.get(symbol, state.seq)
+        trend_down = (held_bars >= MIN_HOLD_BARS
+                      and ema_fast.get(symbol, price) < ema_slow.get(symbol, price)
                       and mom_now is not None and mom_now < 0)
-        if gain >= TAKE_PROFIT or gain <= -STOP_LOSS or trend_down:
+        if gain >= TAKE_PROFIT or gain <= -STOP_LOSS or trend_down or held_bars >= MAX_HOLD_BARS:
             orders.append({"side": "sell", "symbol": symbol, "qty": held.qty,
                            "max_slippage_bps": SLIPPAGE_BPS})
             sold.add(symbol)
             entry_price.pop(symbol, None)
+            entry_seq.pop(symbol, None)
 
     # Rank every symbol by trend strength; keep only clear uptrends.
     ranked = []
@@ -124,15 +131,16 @@ def on_batch(state, batch):
     ranked.sort(reverse=True)
     wanted = [symbol for _, symbol in ranked[:MAX_HELD]]
 
-    # Sell held names that fell out of the wanted set (checked on cadence).
-    if state.seq % RECHECK_EVERY != 0:
-        return orders
+    # Sell held names that fell out of the wanted set, once held long enough.
     for symbol, held in list(state.positions.items()):
-        if symbol not in wanted and symbol not in sold and held.qty > 0:
+        held_bars = state.seq - entry_seq.get(symbol, state.seq)
+        if (symbol not in wanted and symbol not in sold and held.qty > 0
+                and held_bars >= MIN_HOLD_BARS):
             orders.append({"side": "sell", "symbol": symbol, "qty": held.qty,
                            "max_slippage_bps": SLIPPAGE_BPS})
             sold.add(symbol)
             entry_price.pop(symbol, None)
+            entry_seq.pop(symbol, None)
 
     # Throttle fresh entries so fees do not churn the account.
     if state.seq - last_action_seq[0] < RECHECK_EVERY:
@@ -158,6 +166,7 @@ def on_batch(state, batch):
                        "notional_quote_units": budget,
                        "max_slippage_bps": SLIPPAGE_BPS})
         entry_price[symbol] = price
+        entry_seq[symbol] = state.seq
         spent += budget
         last_action_seq[0] = state.seq
 
